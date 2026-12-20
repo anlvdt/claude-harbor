@@ -1,10 +1,25 @@
 # Claude Harbor
 
-**Nhiều tài khoản Claude. Một nơi để mở app và đồng bộ phiên Code local.**
+**Mỗi tài khoản một app Claude. Chuyển phiên Code đang làm khi cần đổi tài khoản.**
 
-Claude Harbor là app macOS nhỏ giúp tạo nhiều bản Claude Desktop thật, đăng nhập riêng từng tài khoản và tiếp tục lịch sử Code giữa các profile được chọn rõ ràng bằng một nút.
+[Tải 0.5.4 cho Apple Silicon](https://github.com/anlvdt/claude-harbor/releases/tag/v0.5.4) · [English](README.md)
 
-[Bản mới nhất: v0.4.0](https://github.com/anlvdt/claude-harbor/releases/tag/v0.4.0) · [English](README.md)
+Cần macOS 14 trở lên, Command Line Tools và Claude Desktop. Bản này ký ad-hoc, chưa được Apple công chứng.
+
+Chọn biểu tượng thùng rác ở cuối dòng. **Chỉ gỡ app, giữ hồ sơ** gỡ app trong `~/Applications`, các bản sao lưu app và lịch cập nhật. Nhấn **Cài lại** để tiếp tục. **Xóa vĩnh viễn** yêu cầu nhập đúng tên app và xóa cả dữ liệu riêng trên máy, không thể hoàn tác. Tệp dự án bên ngoài, cấu hình Magpie dùng chung, dữ liệu đám mây và bản đã chuyển sang hồ sơ khác vẫn được giữ.
+
+Dùng **Chuyển** trên dòng tài khoản để chọn sẵn nguồn. Nút đổi chiều giữ từ khóa và xóa lựa chọn phiên. Dùng ↑ hoặc ↓ để chọn kết quả và kiểm tra chiều chuyển trước khi xác nhận. Menu Tài khoản hiển thị phím tắt ⌘1–⌘9 theo số thứ tự của từng app có thể mở.
+
+- **Nhân bản Claude** (⌘N) tạo app trong `~/Applications` từ `/Applications/Claude.app`. Đăng nhập riêng trong app mới, mở Code và tạo phiên Local để khởi tạo hồ sơ.
+- **Chuyển phiên** (⌘T) cho phép chọn nguồn, đích và một phiên đã lưu thuộc dự án. Kiểm tra tên, đường dẫn và thời điểm. Lưu công việc ở đích trước khi xác nhận. Harbor mở app đích để bạn chọn phiên và tiếp tục. Quá trình đang chạy, quyền truy cập và đăng nhập không đi theo phiên.
+- Trong **Tài khoản → Nâng cao · Lịch sử một dự án**, chọn một dự án khi cần cả lịch sử và bộ nhớ của dự án đó. Không có thao tác sao chép toàn tài khoản. Các phiên không xác định được dự án và thư mục chung như Downloads bị loại. Chỉ hỗ trợ Claude Code local trên cùng máy.
+- **Tự cập nhật** được bật riêng cho mỗi app đã cài. Harbor kiểm tra bản phát hành mỗi 30 phút khi máy hoạt động. Khi thấy **Đã tải**, lưu công việc rồi chọn **Thoát và cài** hoặc thoát app bằng ⌘Q. Đóng cửa sổ có thể vẫn để app chạy. Khi app thoát, Harbor yêu cầu macOS cài bản đã tải và thử lại sau mỗi 3 phút nếu bận. Harbor dùng bản chính thức đã xác minh trên máy nếu khớp, hoặc tải từ `downloads.claude.ai` rồi kiểm tra chữ ký Anthropic. Tắt công tắc để gỡ lịch của app tương ứng. Chọn **Cập nhật** để kiểm tra ngay.
+- Chạy `python3 build.py` trên macOS có Command Line Tools để tạo ZIP ký ad-hoc. Các bản cài cũ ở dưới chỉ mô tả giao diện 0.4.0.
+
+<details>
+<summary>Tài liệu lưu trữ cho 0.4.0</summary>
+
+[v0.4.0](https://github.com/anlvdt/claude-harbor/releases/tag/v0.4.0) · [English](README.md)
 
 ![Claude Harbor 0.4.0 bằng tiếng Anh ở chế độ sáng](docs/screenshots/claude-harbor-0.4.0-en-light.png)
 
@@ -85,3 +100,5 @@ Preset Magpie là cấu hình gateway local đã kiểm chứng, chưa phải tr
 [Chi tiết cài đặt, build và dữ liệu](README.md) · [Cách đồng bộ](docs/session-sync.md).
 
 Mã nguồn MIT. Đây là công cụ cộng đồng độc lập, không phải sản phẩm chính thức của Anthropic.
+
+</details>

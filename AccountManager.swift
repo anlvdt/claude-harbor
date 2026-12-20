@@ -2,7 +2,28 @@ import AppKit
 import Foundation
 import Darwin
 
+struct UpdateInfo: Decodable, Sendable {
+    let state: String?
+    let version: String?
+    var label: String? {
+        switch state {
+        case "pending": return L("Đã tải", "Downloaded")
+        case "downloading": return L("Đang tải", "Downloading")
+        case "installing": return L("Đang cài", "Installing")
+        case "checking": return L("Đang kiểm tra", "Checking")
+        case "current", "installed": return L("Mới nhất", "Up to date")
+        case "retry": return L("Sẽ thử lại", "Will retry")
+        case "failed": return L("Lỗi cập nhật", "Update failed")
+        default: return nil
+        }
+    }
+}
 struct Profile: Decodable, Sendable {
+    var sourceVersion: String? = nil
+    var uninstalled: Bool? = nil
+    var removalPending: String? = nil
+    var autoUpdate: Bool? = nil
+    var updateInfo: UpdateInfo? = nil
     let id: String; let name: String; let kind: String; let bundle: String; let bundleID: String
     let ready: Bool; let running: Bool; let syncEnabled: Bool; let sessions: Int; let archived: Int
     var health: [HealthIssue]
@@ -34,7 +55,9 @@ struct HealthIssue: Decodable {
     var displayText: String {
         switch code {
         case "clone_layout_changed", "missing_binary", "clone_version_changed", "launcher_modified", "invalid_signature", "unreadable_clone":
-            return L("Đóng các bản Claude rồi chọn Sửa để khôi phục app.", "Close the Claude apps, then choose Repair to restore the app.")
+            return L("Chọn Sửa để tạo lại app này sau khi đóng nó.", "Use Repair to rebuild this app when closed.")
+        case "uninstalled": return L("Hồ sơ được giữ lại. Cài lại để tiếp tục.", "Profile saved. Reinstall to resume.")
+        case "removal_pending": return L("Chưa gỡ xong. Chọn thùng rác để thử lại.", "Removal incomplete. Choose the trash button to retry.")
         case "source_version_changed": return L("Claude gốc đã cập nhật; có thể sửa để cập nhật bản riêng.", "Official Claude has updated; repair to update this copy.")
         case "source_unavailable": return L("Chưa tìm thấy Claude gốc để tạo hoặc sửa bản riêng.", "Official Claude is unavailable for creating or repairing copies.")
         case "pending_recovery", "interrupted_clone_repair": return L("Có giao dịch chưa hoàn tất; đóng các profile rồi phục hồi.", "An operation is unfinished; close the profiles, then recover it.")
@@ -76,7 +99,7 @@ func decodeDesktopResponse(_ data: Data, status: Int32) throws -> Data {
 }
 
 enum OperationPhase {
-    case idle, starting, loading, selecting, opening, configuring, creating, checking, waiting, closing, syncing, importing, verifying, reopening, repairing, recovering
+    case idle, starting, loading, selecting, opening, configuring, creating, checking, waiting, closing, syncing, importing, verifying, reopening, repairing, recovering, removing, installingUpdate
     var isBusy: Bool { self != .idle }
     var canCancel: Bool { self == .waiting }
     var title: String {
@@ -86,15 +109,17 @@ enum OperationPhase {
         case .loading: return L("Đang làm mới…", "Refreshing…")
         case .selecting: return L("Đang lưu lựa chọn…", "Saving selection…")
         case .opening: return L("Đang mở Claude…", "Opening Claude…")
-        case .configuring: return L("Thêm tài khoản", "Add account")
+        case .configuring: return L("Đang thiết lập", "Setup")
         case .creating: return L("Đang tạo bản Claude…", "Creating Claude copy…")
         case .checking: return L("Đang kiểm tra…", "Checking…")
         case .waiting: return L("Đang chờ trả lời xong…", "Waiting for replies…")
         case .closing: return L("Đang đóng các bản Claude…", "Closing Claude apps…")
         case .syncing: return L("Đang sao lưu và đồng bộ…", "Backing up and syncing…")
-        case .importing: return L("Đang sao lưu và nhập lịch sử…", "Backing up and importing history…")
+        case .importing: return L("Đang chuyển phiên…", "Transferring session…")
         case .verifying: return L("Đang xác minh lịch sử…", "Verifying history…")
         case .reopening: return L("Đang mở lại các app…", "Reopening apps…")
+        case .installingUpdate: return L("Đang cài bản cập nhật…", "Installing update…")
+        case .removing: return L("Đang gỡ bản Claude…", "Removing Claude copy…")
         case .repairing: return L("Đang sửa bản Claude…", "Repairing Claude copy…")
         case .recovering: return L("Đang phục hồi giao dịch…", "Recovering operation…")
         }
@@ -193,7 +218,7 @@ func executePython(_ arguments: [String], timeout: TimeInterval = 600, desktopPr
 }
 
 func backend(_ arguments: [String], directory: URL = root, environment: [String: String] = [:]) async throws -> Data {
-    try await executePython([directory.appendingPathComponent("manager.py").path, "--desktop-api", "1"] + arguments, desktopProtocol: true, environment: environment)
+    try await executePython([directory.appendingPathComponent("manager.py").path, "--desktop-api", "1"] + arguments, timeout: arguments.first == "update" ? 2400 : 600, desktopProtocol: true, environment: environment)
 }
 
 @MainActor final class Manager: NSObject, NSApplicationDelegate, NSMenuItemValidation {
@@ -204,7 +229,7 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
     let status = NSTextField(wrappingLabelWithString: L("Đang đọc các profile…", "Loading profiles…"))
     let footer = NSTextField(wrappingLabelWithString: "")
     let sync = NSButton(title: L("Đồng bộ đã chọn", "Sync selected"), target: nil, action: nil)
-    let add = NSButton(title: L("Thêm tài khoản", "Add account"), target: nil, action: nil)
+    let add = NSButton(title: L("Nhân bản Claude", "Clone Claude"), target: nil, action: nil)
     let openAll = NSButton(title: L("Mở tất cả", "Open all"), target: nil, action: nil)
     let refresh = NSButton(title: L("Làm mới", "Refresh"), target: nil, action: nil)
     let health = NSButton(title: L("Kiểm tra", "Check health"), target: nil, action: nil)
@@ -223,6 +248,7 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
     let emptyAdd = NSButton(title: L("Thêm tài khoản đầu tiên", "Add your first account"), target: nil, action: nil)
     let reportButton = NSButton(title: L("Báo cáo & sao lưu", "Reports & backups"), target: nil, action: nil)
     let detailsButton = NSButton(title: L("Chi tiết", "Details"), target: nil, action: nil)
+    let transferButton = NSButton(title: L("Chuyển phiên…", "Transfer session…"), target: nil, action: nil)
     let importButton = NSButton(title: L("Nhập lịch sử…", "Import history…"), target: nil, action: nil)
     let verifyButton = NSButton(title: L("Xác minh lịch sử", "Verify history"), target: nil, action: nil)
     #if BACKEND_TEST
@@ -265,38 +291,36 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
         }
         let actionsItem = NSMenuItem(); actionsItem.title = L("Tài khoản", "Accounts"); menu.addItem(actionsItem)
         let actions = NSMenu(title: L("Tài khoản", "Accounts")); actionsItem.submenu = actions
-        for (title, action, key) in [(L("Thêm tài khoản…", "Add account…"), #selector(addProfile), "n"), (L("Mở tất cả", "Open all"), #selector(openEveryProfile), "o"), (L("Làm mới", "Refresh"), #selector(refreshNow), "r"), (L("Kiểm tra…", "Check health…"), #selector(showHealth), "i"), (L("Nhập lịch sử…", "Import history…"), #selector(importHistory), ""), (L("Xác minh lịch sử", "Verify history"), #selector(verifyHistory), ""), (L("Báo cáo & hoạt động…", "Reports & activity…"), #selector(showReport), "")] {
+        for (title, action, key) in [(L("Nhân bản Claude…", "Clone Claude…"), #selector(addProfile), "n"), (L("Mở tất cả", "Open all"), #selector(openEveryProfile), "o"), (L("Làm mới", "Refresh"), #selector(refreshNow), "r"), (L("Kiểm tra…", "Check health…"), #selector(showHealth), "i"), (L("Chuyển phiên…", "Transfer session…"), #selector(transferSessions), "t"), (L("Nâng cao · Lịch sử một dự án…", "Advanced · Project history…"), #selector(projectHistory), ""), (L("Báo cáo & hoạt động…", "Reports & activity…"), #selector(showReport), "")] {
             let entry = actions.addItem(withTitle: title, action: action, keyEquivalent: key); entry.target = self
         }
         let language = NSMenuItem(title: "Language / Ngôn ngữ", action: nil, keyEquivalent: "")
         language.submenu = makeLanguageMenu(); menu.addItem(language)
         NSApp.mainMenu = menu
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 820), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 928, height: 566), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Claude Harbor"; window.center(); window.isReleasedWhenClosed = false
-        window.contentMinSize = NSSize(width: 820, height: 720)
+        window.contentMinSize = NSSize(width: 824, height: 530)
         window.backgroundColor = .windowBackgroundColor
         let rootView = NSView(); window.contentView = rootView
         let title = HarborUI.label("Claude Harbor", size: 24, weight: .semibold)
-        let subtitle = HarborUI.label(L("Nhiều tài khoản. Một nơi tiếp tục công việc.", "Multiple accounts. One place to keep working."), size: 13, secondary: true)
+        let subtitle = overviewLabel
         let brandText = HarborUI.stack([title, subtitle], vertical: true, spacing: 5)
-        let brand = HarborSurface(); brand.fill = NSColor.controlAccentColor.withAlphaComponent(0.10); brand.border = .clear
-        let brandIcon = HarborUI.symbol("square.stack.3d.up.fill", size: 24, color: .controlAccentColor)
-        HarborUI.pin(brandIcon, in: brand, inset: 12)
-        brand.widthAnchor.constraint(equalToConstant: 48).isActive = true
-        brand.heightAnchor.constraint(equalToConstant: 48).isActive = true
-        add.target = self; add.action = #selector(addProfile); HarborUI.button(add, symbol: "plus")
+        let brand = NSImageView(image: NSApp.applicationIconImage)
+        brand.translatesAutoresizingMaskIntoConstraints = false
+        brand.widthAnchor.constraint(equalToConstant: 54).isActive = true
+        brand.heightAnchor.constraint(equalToConstant: 54).isActive = true
+        brand.setAccessibilityElement(false)
+        add.target = self; add.action = #selector(addProfile); HarborUI.button(add, symbol: "plus.square.on.square", prominent: true)
         refresh.target = self; refresh.action = #selector(refreshNow); HarborUI.button(refresh, symbol: "arrow.clockwise")
         health.target = self; health.action = #selector(showHealth); HarborUI.button(health, symbol: "checkmark.shield")
         refresh.toolTip = L("Làm mới danh sách (⌘R)", "Refresh accounts (⌘R)"); health.toolTip = L("Kiểm tra bản Claude và phục hồi (⌘I)", "Check Claude copies and recovery (⌘I)"); add.toolTip = L("Thêm một bản Claude có đăng nhập riêng (⌘N)", "Add a Claude copy with its own login (⌘N)")
-        let header = HarborUI.stack([brand, brandText, HarborUI.spacer(), refresh, health, add], spacing: 12)
+        transferButton.target = self
+        transferButton.action = #selector(transferSessions)
+        HarborUI.button(transferButton, symbol: "arrow.right.square")
+        transferButton.toolTip = L("Chuyển một phiên Code (⌘T)", "Transfer a Code session (⌘T)")
+        let header = HarborUI.stack([brand, brandText, HarborUI.spacer(), HarborUI.utilityBar([refresh, health]), transferButton, add], spacing: 12)
         header.heightAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
         openAll.target = self; openAll.action = #selector(openEveryProfile); HarborUI.button(openAll, symbol: "arrow.up.forward.app")
-        importButton.target = self; importButton.action = #selector(importHistory); HarborUI.button(importButton, symbol: "square.and.arrow.down")
-        verifyButton.target = self; verifyButton.action = #selector(verifyHistory); HarborUI.button(verifyButton, symbol: "checkmark.seal")
-        let historyHint = L("Chọn ít nhất một tài khoản đã khởi tạo, xử lý lỗi và đóng các bản Claude trước khi nhập hoặc xác minh.", "Select at least one initialized account, resolve issues and close Claude copies before importing or verifying.")
-        importButton.toolTip = historyHint; verifyButton.toolTip = historyHint
-        let overview = HarborUI.stack([overviewLabel, HarborUI.spacer(), importButton, verifyButton, openAll], spacing: 12)
-
         healthBanner.fill = NSColor.systemOrange.withAlphaComponent(0.08)
         healthBanner.border = NSColor.systemOrange.withAlphaComponent(0.20)
         let bannerText = HarborUI.stack([bannerLabel, bannerHint], vertical: true, spacing: 4)
@@ -307,19 +331,20 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
 
         let listCard = HarborSurface()
         let listTitle = HarborUI.label(L("Tài khoản", "Accounts"), size: 16, weight: .semibold)
-        let listHint = HarborUI.label(L("Chọn tài khoản được phép chia sẻ lịch sử Code.", "Choose which accounts may share Code history."), size: 12, secondary: true)
-        let listText = HarborUI.stack([listTitle, listHint], vertical: true, spacing: 5)
-        let listHeader = HarborUI.stack([listText, HarborUI.spacer(), selectionLabel])
+        listCard.radius = 18
+        listCard.border = .clear
+        openAll.controlSize = .regular
+        let listHeader = HarborUI.stack([listTitle, HarborUI.spacer(), openAll])
         listCard.addSubview(listHeader)
         NSLayoutConstraint.activate([
             listHeader.leadingAnchor.constraint(equalTo: listCard.leadingAnchor, constant: 20),
             listHeader.trailingAnchor.constraint(equalTo: listCard.trailingAnchor, constant: -20),
-            listHeader.topAnchor.constraint(equalTo: listCard.topAnchor, constant: 18),
+            listHeader.topAnchor.constraint(equalTo: listCard.topAnchor, constant: 10),
         ])
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
         scroll.hasHorizontalScroller = false; scroll.drawsBackground = false; scroll.borderType = .noBorder
-        rows.orientation = .vertical; rows.alignment = .leading; rows.spacing = 8
+        rows.orientation = .vertical; rows.alignment = .leading; rows.spacing = 2
         rows.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 8, right: 8)
         rows.translatesAutoresizingMaskIntoConstraints = false
         scroll.documentView = rows
@@ -327,7 +352,7 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
         NSLayoutConstraint.activate([
             scroll.leadingAnchor.constraint(equalTo: listCard.leadingAnchor, constant: 8),
             scroll.trailingAnchor.constraint(equalTo: listCard.trailingAnchor, constant: -8),
-            scroll.topAnchor.constraint(equalTo: listHeader.bottomAnchor, constant: 14),
+            scroll.topAnchor.constraint(equalTo: listHeader.bottomAnchor, constant: 5),
             scroll.bottomAnchor.constraint(equalTo: listCard.bottomAnchor, constant: -8),
             scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 96),
             rows.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
@@ -343,7 +368,7 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
         ])
         let emptyIcon = HarborUI.symbol("person.2.badge.plus", size: 32, color: .controlAccentColor)
         let emptyTitle = HarborUI.label(L("Thêm tài khoản đầu tiên của bạn", "Add your first account"), size: 18, weight: .semibold)
-        let emptyHint = HarborUI.label(L("Mỗi tài khoản có một bản Claude riêng.\nLịch sử chỉ chia sẻ khi bạn chọn Đồng bộ.", "Each account has its own Claude app.\nHistory is shared only when you select Sync."), size: 13, secondary: true, wrap: true)
+        let emptyHint = HarborUI.label(L("Nhân bản Claude rồi đăng nhập vào app mới.", "Clone Claude and sign in to your new app."), size: 13, secondary: true, wrap: true)
         emptyHint.alignment = .center
         emptyAdd.target = self; emptyAdd.action = #selector(addProfile); HarborUI.button(emptyAdd, symbol: "plus", prominent: true)
         let emptyContent = HarborUI.stack([emptyIcon, emptyTitle, emptyHint, emptyAdd], vertical: true, spacing: 12)
@@ -354,14 +379,14 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
             emptyContent.trailingAnchor.constraint(lessThanOrEqualTo: emptyState.trailingAnchor, constant: -24),
         ])
 
-        let activity = HarborSurface(); activity.fill = .windowBackgroundColor
+        let activity = HarborSurface(); activity.fill = .clear; activity.border = .clear
         progress.style = .spinning; progress.controlSize = .small; progress.isDisplayedWhenStopped = false
         progress.translatesAutoresizingMaskIntoConstraints = false
         progress.widthAnchor.constraint(equalToConstant: 16).isActive = true
         progress.heightAnchor.constraint(equalToConstant: 16).isActive = true
         status.font = .systemFont(ofSize: 12); status.textColor = .secondaryLabelColor
         status.isSelectable = true
-        status.maximumNumberOfLines = 4; status.lineBreakMode = .byTruncatingTail
+        status.maximumNumberOfLines = 2; status.lineBreakMode = .byTruncatingTail
         status.setContentCompressionResistancePriority(.init(500), for: .horizontal)
         detailsButton.target = self; detailsButton.action = #selector(showOperationDetails)
         detailsButton.bezelStyle = .inline; detailsButton.isBordered = false
@@ -374,29 +399,26 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
         status.widthAnchor.constraint(equalTo: activityText.widthAnchor).isActive = true
         reportButton.target = self; reportButton.action = #selector(showReport); HarborUI.button(reportButton, symbol: "folder")
         let activityContent = HarborUI.stack([HarborUI.symbol("clock.arrow.circlepath", size: 18), activityText, reportButton], spacing: 12)
-        HarborUI.pin(activityContent, in: activity, inset: 14)
-        activity.heightAnchor.constraint(greaterThanOrEqualToConstant: 76).isActive = true
-        let syncHeading = HarborUI.label(L("Đồng bộ lịch sử Code", "Sync Code history"), size: 15, weight: .semibold)
-        footer.font = .systemFont(ofSize: 12); footer.textColor = .secondaryLabelColor
-        footer.maximumNumberOfLines = 3
-        let syncText = HarborUI.stack([syncHeading, footer], vertical: true, spacing: 6)
-        syncText.setContentHuggingPriority(.init(1), for: .horizontal)
-        footer.widthAnchor.constraint(equalTo: syncText.widthAnchor).isActive = true
-        sync.target = self; sync.action = #selector(synchronize); HarborUI.button(sync, symbol: "arrow.triangle.2.circlepath", prominent: true)
-        sync.keyEquivalent = "\r"; sync.keyEquivalentModifierMask = [.command]
-        sync.widthAnchor.constraint(greaterThanOrEqualToConstant: 206).isActive = true
-        let syncBar = HarborUI.stack([syncText, sync], spacing: 28)
-        syncBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
-        let scope = HarborUI.label(L("Chỉ Code local trên máy này · Không gồm Chat web, Cowork hoặc cloud", "Local Code on this Mac only · Excludes web Chat, Cowork and cloud"), size: 11, secondary: true)
-        let content = HarborUI.stack([header, overview, healthBanner, listCard, activity, syncBar, scope], vertical: true, spacing: 12)
+        HarborUI.pin(activityContent, in: activity, inset: 4)
+        activity.heightAnchor.constraint(greaterThanOrEqualToConstant: 54).isActive = true
+        let content = HarborUI.stack([header, healthBanner, listCard, activity], vertical: true, spacing: 12)
         content.detachesHiddenViews = true
         HarborUI.pin(content, in: rootView, inset: 20)
         for view in content.arrangedSubviews { view.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true }
+        #if !BACKEND_TEST
+        Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                guard let self, NSApp.delegate === self else { return }
+                self.refreshUpdateState()
+            }
+        }
+        #endif
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "square.stack.3d.up", accessibilityDescription: "Claude Harbor")
         let quick = NSMenu(); quick.autoenablesItems = false
         menuStatus.isEnabled = false; quick.addItem(menuStatus); quick.addItem(.separator())
-        for (name, action) in [("Claude Harbor…", #selector(showWindow)), (L("Mở tất cả", "Open all"), #selector(openEveryProfile)), (L("Đồng bộ đã chọn", "Sync selected"), #selector(synchronize))] {
+        for (name, action) in [("Claude Harbor…", #selector(showWindow)), (L("Mở tất cả", "Open all"), #selector(openEveryProfile)), (L("Chuyển phiên…", "Transfer session…"), #selector(transferSessions))] {
             let entry = quick.addItem(withTitle: name, action: action, keyEquivalent: ""); entry.target = self
         }
         let quickLanguage = NSMenuItem(title: "Language / Ngôn ngữ", action: nil, keyEquivalent: "")
@@ -407,10 +429,12 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if window?.attachedSheet != nil { return false }
         if menuItem.action == #selector(chooseLanguage(_:)) { return !working && addSheet == nil }
+        if menuItem.action == #selector(projectHistory) { return canTransfer }
+        if menuItem.action == #selector(transferSessions) { return canTransfer }
         if menuItem.action == #selector(importHistory) || menuItem.action == #selector(verifyHistory) { return historyActionAvailable }
         if menuItem.action == #selector(showReport) { return !working }
         if menuItem.action == #selector(refreshNow) { return !working }
-        if menuItem.action == #selector(openEveryProfile) { return !working && runtimeReady && !profiles.isEmpty }
+        if menuItem.action == #selector(openEveryProfile) { return !working && runtimeReady && !launchable.isEmpty }
         return !working && runtimeReady
     }
     func makeLanguageMenu() -> NSMenu {
@@ -470,30 +494,42 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func updateControls() {
         let available = !working && runtimeReady && window?.attachedSheet == nil
-        let availability = SyncAvailability(profiles: profiles, runtimeReady: runtimeReady, recoveryNeeded: recoveryNeeded, phase: phase)
+        transferButton.isEnabled = canTransfer
+        transferButton.toolTip = transferProfiles.count < 2 ? L("Cần hai tài khoản đã mở Code.", "Set up Code in two accounts first.") : L("Chuyển một phiên Code (⌘T)", "Transfer a Code session (⌘T)")
         importButton.isEnabled = historyActionAvailable; verifyButton.isEnabled = historyActionAvailable
         reportButton.isEnabled = !working && window?.attachedSheet == nil
         add.isEnabled = available; emptyAdd.isEnabled = available
-        openAll.isEnabled = available && !profiles.isEmpty
+        openAll.isEnabled = available && !launchable.isEmpty
         refresh.isEnabled = !working && window?.attachedSheet == nil; health.isEnabled = available; bannerAction.isEnabled = available
-        sync.isEnabled = window?.attachedSheet == nil && (waiting || availability.isEnabled)
-        sync.title = waiting ? L("Dừng chờ", "Stop waiting") : (availability.participantCount >= 2 ? L("Đồng bộ \(availability.participantCount) tài khoản", "Sync \(availability.participantCount) accounts") : L("Đồng bộ đã chọn", "Sync selected"))
-        sync.image = NSImage(systemSymbolName: waiting ? "xmark.circle" : "arrow.triangle.2.circlepath", accessibilityDescription: nil)
-        sync.toolTip = availability.explanation + " (⌘↩)"
-        footer.stringValue = availability.explanation
-        selectionLabel.stringValue = profiles.contains(where: \.syncEnabled) ? L("Đã chọn \(profiles.filter(\.syncEnabled).count) / \(profiles.count)", "Selected \(profiles.filter(\.syncEnabled).count) / \(profiles.count)") : L("Chưa chọn tài khoản", "No accounts selected")
-        overviewLabel.stringValue = L("\(profiles.count) tài khoản  ·  \(profiles.filter { $0.ready && !$0.health.contains(where: \.blocking) }.count) sẵn sàng  ·  \(profiles.filter(\.running).count) đang chạy", "\(profiles.count) accounts  ·  \(profiles.filter { $0.ready && !$0.health.contains(where: \.blocking) }.count) ready  ·  \(profiles.filter(\.running).count) running")
-        let unhealthy = profiles.filter { $0.health.contains(where: \.blocking) }.count
-        healthBanner.isHidden = !recoveryNeeded && unhealthy == 0
-        bannerLabel.stringValue = recoveryNeeded ? L("Có giao dịch cần phục hồi", "An operation needs recovery") : L("\(unhealthy) tài khoản cần sửa bản Claude", "\(unhealthy) accounts need Claude repair")
-        bannerHint.stringValue = recoveryNeeded ? L("Đóng các bản Claude rồi vào Kiểm tra → Phục hồi để tiếp tục.", "Close Claude apps, then choose Check health → Recover to continue.") : L("Sửa bản app hoặc bỏ chọn tài khoản bị lỗi trước khi đồng bộ.", "Repair the app or deselect the affected account before syncing.")
-        operationHeading.stringValue = working ? phase.title : L("Hoạt động gần nhất", "Latest activity")
+        sync.isEnabled = false
+        overviewLabel.stringValue = L("\(profiles.count) tài khoản · \(profiles.filter(\.running).count) đang chạy", "\(profiles.count) accounts · \(profiles.filter(\.running).count) running")
+        healthBanner.isHidden = !recoveryNeeded
+        bannerLabel.stringValue = L("Có giao dịch cần phục hồi", "An operation needs recovery")
+        bannerHint.stringValue = L("Đóng các bản Claude rồi chọn Kiểm tra → Phục hồi.", "Close Claude apps, then choose Check health → Recover.")
+        operationHeading.stringValue = working ? phase.title : (status.stringValue.hasPrefix("⌘N") ? L("Phím tắt", "Shortcuts") : L("Hoạt động gần nhất", "Latest activity"))
         status.toolTip = status.stringValue
-        for case let row as NSStackView in rows.arrangedSubviews { for case let button as NSButton in row.arrangedSubviews { button.isEnabled = available } }
+        for case let row as NSStackView in rows.arrangedSubviews {
+            for case let button as NSButton in row.arrangedSubviews {
+                guard profiles.indices.contains(button.tag) else { continue }
+                let account = profiles[button.tag]
+                button.isEnabled = available
+                if button.action == #selector(transferFrom(_:)) {
+                    button.isEnabled = canTransfer && account.ready
+                    if !button.isEnabled { button.toolTip = L("Cần hai tài khoản đã mở Code.", "Set up Code in two accounts first.") }
+                }
+                if button.action == #selector(removeClone(_:)) {
+                    button.isEnabled = available && !recoveryNeeded && !updating.contains(account.id)
+                }
+                if button.action == #selector(updateOne(_:)), updating.contains(account.id) {
+                    button.isEnabled = false
+                }
+            }
+        }
         if working { window?.styleMask.remove(.closable) } else { window?.styleMask.insert(.closable) }
         for entry in item?.menu?.items ?? [] {
+            if entry.action == #selector(quickOpen(_:)) { entry.isEnabled = available }
             if entry.action == #selector(openEveryProfile) { entry.isEnabled = openAll.isEnabled }
-            if entry.action == #selector(synchronize) { entry.isEnabled = sync.isEnabled; entry.title = sync.title }
+            if entry.action == #selector(transferSessions) { entry.isEnabled = canTransfer }
         }
     }
     func setPhase(_ value: OperationPhase) {
@@ -515,6 +551,11 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
             guard capabilities.isCompatible else { throw BackendFailure.incompatible }
             runtimeReady = true
             _ = await load()
+            if Bundle.main.bundleIdentifier == "io.github.anlvdt.claudeharbor" {
+                struct Schedule: Decodable { let failed: [String] }
+                let schedules = try? JSONDecoder().decode(Schedule.self, from: try await request(["update-schedules"]))
+                if schedules?.failed.isEmpty != true { status.stringValue = L("Chưa bật được lịch cập nhật cho một số app.", "Some update schedules could not start.") }
+            }
         } catch {
             runtimeReady = false
             status.stringValue = L("Không khởi tạo được runtime: ", "Could not initialize runtime: ") + error.localizedDescription
@@ -539,6 +580,7 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
             updated.health += (signatureIssues[profile.id] ?? []).filter { issue in !profile.health.contains { $0.code == issue.code } }
             return updated
         }
+        rebuildLaunchShortcuts()
         recoveryNeeded = summary.issues.contains(where: \.blocking)
         let scrollPosition = scroll.contentView.bounds.origin
         let focusedID = (window?.firstResponder as? NSView)?.identifier
@@ -560,9 +602,8 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
             }
         }
         if showSummary {
-            if let last = summary.lastSync { status.stringValue = L("Đã đồng bộ \(last.sessions) phiên giữa \(last.profiles) tài khoản. \(last.filesChanged) tệp cập nhật.\nBản sao lưu được giữ trong Báo cáo & sao lưu.", "Synced \(last.sessions) sessions across \(last.profiles) accounts. \(last.filesChanged) files updated.\nBackups are available in Reports & backups.")
-            } else { status.stringValue = L("Chưa có báo cáo đồng bộ để hiển thị.", "No sync report to display yet.") }
-            let pendingCount = profiles.filter { !$0.ready }.count
+            status.stringValue = L("⌘N  Nhân bản    ·    ⌘T  Chuyển phiên    ·    ⌘R  Làm mới", "⌘N  Clone    ·    ⌘T  Transfer session    ·    ⌘R  Refresh")
+            let pendingCount = launchable.filter { !$0.ready }.count
             if pendingCount > 0 { status.stringValue += L("\n\(pendingCount) tài khoản chờ đăng nhập hoặc mở tab Code.", "\n\(pendingCount) accounts need sign-in or Code setup.") }
             if recoveryNeeded { status.stringValue = L("Cần phục hồi trước khi đồng bộ. Đóng các bản Claude rồi chọn Kiểm tra → Phục hồi.", "Recovery is required before syncing. Close Claude apps, then choose Check health → Recover.") }
         }
@@ -580,22 +621,105 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
                            issues: report.issues.filter { $0.profile == nil }), showSummary: false)
         }
     }
-    @objc func selectForSync(_ sender: NSButton) {
-        guard !working, runtimeReady, profiles.indices.contains(sender.tag) else { return }
-        let p = profiles[sender.tag]; let selected = sender.state == .on
+    @objc func toggleUpdates(_ sender: NSButton) {
+        guard !working, profiles.indices.contains(sender.tag) else { return }
+        let profile = profiles[sender.tag], enabled = sender.state == .on
         setPhase(.selecting)
         Task {
             do {
-                _ = try await request(["select", p.id, selected ? "true" : "false"])
-                recordActivity(.selection, .succeeded)
-                let refreshed = await load(showSummary: false)
-                status.stringValue = refreshed ? L("Đã lưu lựa chọn đồng bộ cho \(p.name).", "Saved sync selection for \(p.name).") : L("Đã lưu lựa chọn nhưng chưa làm mới được. Bấm Làm mới trước thao tác tiếp theo.", "Selection saved, but refresh failed. Click Refresh before continuing.")
-            } catch {
-                let message = error.localizedDescription
+                _ = try await request(["auto-setting", profile.id, enabled ? "true" : "false"])
+                status.stringValue = profile.name + (enabled ? L(" · Đã bật tự cập nhật", " · Automatic updates on") : L(" · Đã tắt tự cập nhật", " · Automatic updates off"))
+            } catch { status.stringValue = error.localizedDescription }
+            _ = await load(showSummary: false)
+            setPhase(.idle)
+        }
+    }
+
+    private var refreshingUpdates = false
+    func applicationDidBecomeActive(_ notification: Notification) {
+        refreshUpdateState()
+    }
+
+    @objc func refreshUpdateState() {
+        guard runtimeReady, !working, !refreshingUpdates, window?.isVisible == true,
+              window.attachedSheet == nil, NSApp.delegate === self else { return }
+        let changed = profiles.contains { profile in
+            let file = root.appendingPathComponent("profiles/\(profile.id)/update.json")
+            guard let data = try? Data(contentsOf: file),
+                  let info = try? JSONDecoder().decode(UpdateInfo.self, from: data) else { return false }
+            return info.state != profile.updateInfo?.state || info.version != profile.updateInfo?.version
+        }
+        guard changed else { return }
+        refreshingUpdates = true
+        Task {
+            defer { refreshingUpdates = false }
+            guard let data = try? await request(["status"]), !working, window.attachedSheet == nil,
+                  let summary = try? JSONDecoder().decode(Summary.self, from: data) else { return }
+            render(summary, showSummary: false)
+        }
+    }
+
+    @objc func installPending(_ sender: NSButton) {
+        guard !working, runtimeReady, !recoveryNeeded, window.attachedSheet == nil,
+              profiles.indices.contains(sender.tag) else { return }
+        let p = profiles[sender.tag]
+        guard p.updateInfo?.state == "pending", let tag = p.updateInfo?.version,
+              !updating.contains(p.id) else { return }
+        setPhase(.configuring)
+        Task {
+            defer { setPhase(.idle) }
+            let alert = NSAlert()
+            alert.messageText = L("Cài \(p.name) \(tag)?", "Install \(p.name) \(tag)?")
+            alert.informativeText = L("Lưu công việc trước khi tiếp tục. Harbor sẽ thoát riêng \(p.name) và cài bản đã tải. Các app khác vẫn chạy.", "Save your work first. Harbor will quit only \(p.name) and install the downloaded update. Other apps stay open.")
+            alert.addButton(withTitle: L("Hủy", "Cancel"))
+            alert.addButton(withTitle: L("Thoát và cài", "Quit and install"))
+            let result = await alert.beginSheetModal(for: window)
+            await afterHistorySheetDismissal()
+            guard result == .alertSecondButtonReturn else {
+                status.stringValue = L("Đã hoãn cài đặt.", "Installation postponed.")
+                return
+            }
+            do {
+                let apps = NSRunningApplication.runningApplications(withBundleIdentifier: p.bundleID).filter { $0.bundleURL?.path == p.bundle }
+                setPhase(.closing)
+                for app in apps { _ = app.terminate() }
+                for _ in 0..<150 {
+                    if apps.allSatisfy(\.isTerminated) { break }
+                    try await Task.sleep(nanoseconds: 200_000_000)
+                }
+                guard apps.allSatisfy(\.isTerminated) else {
+                    status.stringValue = L("\(p.name) vẫn chạy. Hãy lưu và thoát bằng ⌘Q.", "\(p.name) is still running. Save and quit with ⌘Q.")
+                    return
+                }
+                try await Task.sleep(nanoseconds: 350_000_000)
+                setPhase(.installingUpdate)
+                let info = try JSONDecoder().decode(UpdateInfo.self, from: try await request(["install-pending", p.id, tag]))
+                status.stringValue = info.state == "installed"
+                    ? L("Đã cài \(p.name) \(info.version ?? tag).", "Installed \(p.name) \(info.version ?? tag).")
+                    : L("Chưa cài được. Bản tải vẫn được giữ, hãy thử lại.", "Installation pending. The download is saved. Try again.")
+            } catch { status.stringValue = error.localizedDescription }
+            _ = await load(showSummary: false)
+        }
+    }
+
+    var updating = Set<String>()
+    @objc func updateOne(_ sender: NSButton) {
+        guard !working, profiles.indices.contains(sender.tag) else { return }
+        let profile = profiles[sender.tag]
+        guard updating.insert(profile.id).inserted else { return }
+        sender.isEnabled = false
+        status.stringValue = L("Đang kiểm tra cập nhật cho ", "Checking for updates to ") + profile.name
+        Task {
+            var message: String
+            do {
+                let info = try JSONDecoder().decode(UpdateInfo.self, from: try await request(["update", profile.id]))
+                message = profile.name + " · " + (info.label ?? "") + " " + (info.version ?? "")
+            } catch { message = profile.name + " · " + error.localizedDescription }
+            updating.remove(profile.id)
+            if !working {
                 _ = await load(showSummary: false)
                 status.stringValue = message
             }
-            setPhase(.idle)
         }
     }
     @objc func refreshNow() { guard !working else { return }; setPhase(.loading); Task { await initializeRuntime() } }
@@ -624,11 +748,34 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
         }
     }
     @objc func openOne(_ sender: NSButton) { guard profiles.indices.contains(sender.tag) else { return }; openProfiles([profiles[sender.tag]]) }
-    @objc func openEveryProfile() { openProfiles(profiles) }
+    var launchable: [Profile] { profiles.filter { !$0.health.contains(where: \.blocking) } }
+    @objc func openEveryProfile() { guard !launchable.isEmpty else { return }; openProfiles(launchable) }
+    @objc func quickOpen(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let account = launchable.first(where: { $0.id == id }) else { return }
+        openProfiles([account])
+    }
+    func rebuildLaunchShortcuts() {
+        for menu in [NSApp.mainMenu?.items.dropFirst(2).first?.submenu, item?.menu].compactMap({ $0 }) {
+            for entry in menu.items where entry.identifier?.rawValue == "launchShortcut" { menu.removeItem(entry) }
+            guard !launchable.isEmpty else { continue }
+            let separator = NSMenuItem.separator()
+            separator.identifier = .init("launchShortcut")
+            menu.addItem(separator)
+            for (index, p) in profiles.enumerated() where !p.health.contains(where: \.blocking) {
+                let key = index < 9 && menu !== item?.menu ? String(index+1) : ""
+                let entry = menu.addItem(withTitle: p.name, action: #selector(quickOpen(_:)), keyEquivalent: key)
+                entry.target = self
+                entry.identifier = .init("launchShortcut")
+                entry.representedObject = p.id
+                entry.image = NSImage(systemSymbolName: p.running ? "circle.fill" : "macwindow", accessibilityDescription: nil)
+            }
+        }
+    }
     @objc func addProfile() {
         guard !working, runtimeReady, window.attachedSheet == nil else { return }
         setPhase(.configuring)
         let controller = AddProfileSheetController()
+        controller.existingNames = profiles.map(\.name)
         addSheet = controller
         controller.onClose = { [weak self] in
             guard let self else { return }
@@ -640,7 +787,7 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
             guard let self else { throw BackendFailure.incompatible }
             self.setPhase(.creating)
             do {
-                struct CreatedProfile: Decodable { let id: String }
+                struct CreatedProfile: Decodable { let id: String; let scheduleError: Bool? }
                 let created = try JSONDecoder().decode(CreatedProfile.self, from: try await self.request(["create", title, type]))
                 let refreshed = await self.load(showSummary: false)
                 var failures: [String] = []
@@ -649,6 +796,7 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
                 }
                 self.recordActivity(.create, refreshed && failures.isEmpty ? .succeeded : .needsAttention)
                 self.status.stringValue = L("Đã tạo tài khoản. Đăng nhập trong bản Claude mới, mở Code rồi bấm Làm mới.", "Account created. Sign in to the new Claude app, open Code, then click Refresh.")
+                if created.scheduleError == true { self.status.stringValue += L("\nChưa bật được lịch cập nhật.", "\nCould not start automatic updates.") }
                 if !refreshed { self.status.stringValue += L("\nChưa làm mới được danh sách; app mới chưa được mở.", "\nCould not refresh accounts; the new app has not been opened.") }
                 if !failures.isEmpty { self.status.stringValue += L("\nKhông mở được: ", "\nCould not open: ") + failures.joined(separator: "; ") }
             } catch {
@@ -694,15 +842,19 @@ func backend(_ arguments: [String], directory: URL = root, environment: [String:
         setPhase(.repairing)
         Task {
             let alert = NSAlert(); alert.messageText = L("Sửa \(profile.name)?", "Repair \(profile.name)?")
-            alert.informativeText = L("Đóng tất cả profile Claude trước khi sửa. Harbor tạo lại app từ /Applications/Claude.app và giữ thư mục đăng nhập, lịch sử riêng.", "Close all Claude profiles before repairing. Harbor rebuilds the app from /Applications/Claude.app and retains its separate login and history directories.")
-            alert.addButton(withTitle: L("Sửa bản Claude", "Repair Claude copy")); alert.addButton(withTitle: L("Hủy", "Cancel"))
+            alert.informativeText = L("Chỉ đóng app này trước khi sửa. Harbor tạo lại app từ /Applications/Claude.app và giữ thư mục đăng nhập, lịch sử riêng.", "Close only this Claude app before repairing. Harbor rebuilds the app from /Applications/Claude.app and retains its separate login and history directories.")
+            if profile.uninstalled == true {
+                alert.messageText = L("Cài lại \(profile.name)?", "Reinstall \(profile.name)?")
+                alert.informativeText = L("Tạo lại app từ Claude gốc và dùng hồ sơ đã lưu.", "Rebuild the app from the original Claude and use the saved profile.")
+            }
+            alert.addButton(withTitle: profile.uninstalled == true ? L("Cài lại", "Reinstall") : L("Sửa bản Claude", "Repair Claude copy")); alert.addButton(withTitle: L("Hủy", "Cancel"))
             if await alert.beginSheetModal(for: window) == .alertFirstButtonReturn {
                 do {
                     _ = try await request(["repair", profile.id])
                     recordActivity(.repair, .succeeded)
                     signatureIssues[profile.id] = nil
                     let refreshed = await load(showSummary: false)
-                    status.stringValue = refreshed ? L("Đã sửa \(profile.name). Có thể mở lại app.", "Repaired \(profile.name). You can reopen the app.") : L("Đã sửa app nhưng chưa làm mới được; bấm Làm mới.", "App repaired, but refresh failed; click Refresh.")
+                    status.stringValue = refreshed && profile.uninstalled == true ? L("Đã cài lại \(profile.name).", "Reinstalled \(profile.name).") : refreshed ? L("Đã sửa \(profile.name). Có thể mở lại app.", "Repaired \(profile.name). You can reopen the app.") : L("Đã sửa app nhưng chưa làm mới được; bấm Làm mới.", "App repaired, but refresh failed; click Refresh.")
                 } catch { recordActivity(.repair, .failed); status.stringValue = error.localizedDescription }
             } else { status.stringValue = L("Đã hủy sửa app.", "App repair cancelled."); recordActivity(.repair, .cancelled) }
             setPhase(.idle)

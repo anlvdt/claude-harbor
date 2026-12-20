@@ -9,7 +9,7 @@ import profile_store as store
 from safe_io import atomic_write, private_dir, fsync_dir
 
 FILES=('profile_store.py','manager.py','backend_protocol.py','desktop_launcher.py','desktop_sync.py','history_inventory.py',
-       'safe_io.py','sync_transaction.py','profile_health.py','verify_coverage.py','clone-entitlements.plist')
+       'profile_removal.py','profile_updates.py','session_transfer.py','safe_io.py','sync_transaction.py','profile_health.py','verify_coverage.py','clone-entitlements.plist')
 
 DISPATCH = '''#!/usr/bin/env python3
 import json, os, sys

@@ -73,7 +73,7 @@ import AppKit
             precondition(!manager.add.isEnabled && !manager.health.isEnabled && !manager.refresh.isEnabled)
             precondition(manager.menuStatus.title == OperationPhase.syncing.title)
             manager.setPhase(.waiting)
-            precondition(manager.sync.isEnabled && manager.sync.title == "Dừng chờ")
+            precondition(!manager.transferButton.isEnabled && !manager.add.isEnabled)
             manager.status.stringValue = "Đồng bộ thất bại\nCách xử lý"
             manager.setPhase(.idle)
             precondition(manager.menuStatus.title == "Đồng bộ thất bại")
@@ -87,18 +87,18 @@ import AppKit
             manager.setPhase(.idle)
             precondition(manager.window.styleMask.contains(.resizable))
             precondition(manager.emptyState.isHidden)
-            precondition(manager.footer.stringValue.contains("Sửa"))
-            precondition(manager.selectionLabel.stringValue.contains("2"))
+            precondition(manager.launchable.count == 1 && !manager.canTransfer)
+            precondition(manager.overviewLabel.stringValue.contains("2"))
             precondition(manager.rows.arrangedSubviews.count == 2)
             let staleRow = manager.rows.arrangedSubviews[1] as! NSStackView
-            precondition(staleRow.arrangedSubviews.contains { ($0 as? NSButton)?.title == "Sửa" })
+            precondition(staleRow.arrangedSubviews.contains { ($0 as? NSButton)?.title == "Sửa app" })
             precondition(!manager.sync.isEnabled)
             let syncMenu = manager.item.menu?.items.first { $0.action == #selector(Manager.synchronize) }
-            precondition(syncMenu?.isEnabled == false)
+            precondition(syncMenu == nil)
             let signatureFault = HealthIssue(profile: "work", code: "invalid_signature", detail: "Synthetic", blocking: true)
             manager.applyHealthReport(HealthReport(issues: [signatureFault], ok: false))
             let workRow = manager.rows.arrangedSubviews[0] as! NSStackView
-            precondition(workRow.arrangedSubviews.contains { ($0 as? NSButton)?.title == "Sửa" })
+            precondition(workRow.arrangedSubviews.contains { ($0 as? NSButton)?.title == "Sửa app" })
             manager.render(try JSONDecoder().decode(Summary.self, from: fixture))
             precondition(manager.profiles[0].health.contains { $0.code == "invalid_signature" })
             manager.applyHealthReport(HealthReport(issues: [], ok: true))
@@ -123,13 +123,13 @@ import AppKit
             healthyProfiles[1].health = []
             healthyProfiles.append(Profile(id: "third", name: "Third", kind: "claude", bundle: "/tmp/fixture3.app", bundleID: "test.third", ready: true, running: false, syncEnabled: true, sessions: 1, archived: 0, health: []))
             manager.render(Summary(profiles: healthyProfiles, pending: [], lastSync: nil, issues: []))
-            precondition(manager.sync.isEnabled)
+            precondition(manager.transferButton.isEnabled && !manager.sync.isEnabled)
             manager.applyHealthReport(HealthReport(issues: [signatureFault], ok: false))
-            precondition(!manager.sync.isEnabled && syncMenu?.isEnabled == false)
+            precondition(!manager.sync.isEnabled && syncMenu == nil)
             manager.render(Summary(profiles: [], pending: [], lastSync: nil, issues: []))
             precondition(!manager.emptyState.isHidden)
             precondition(!manager.openAll.isEnabled)
-            precondition(manager.footer.stringValue.contains("Thêm"))
+            precondition(manager.emptyAdd.isEnabled && !manager.transferButton.isEnabled)
             let pending = Profile(id: "pending", name: "Pending", kind: "claude", bundle: "/tmp/pending.app", bundleID: "test.pending", ready: false, running: false, syncEnabled: false, sessions: 0, archived: 0, health: [])
             let pendingAvailability = SyncAvailability(profiles: [pending], runtimeReady: true, recoveryNeeded: false, phase: .idle)
             precondition(!pendingAvailability.isEnabled)
@@ -179,7 +179,7 @@ import AppKit
             (["repair", "missing"], "profile_missing"),
             (["verify"], "profiles_not_ready"),
             (["check"], "profiles_not_ready"),
-            (["sync"], "profiles_not_ready"),
+            (["sync"], "invalid_request"),
             (["create", "bad/name", "claude"], "invalid_profile_name"),
             (["import"], "invalid_request"),
         ] {
@@ -214,19 +214,22 @@ import AppKit
         let loaded = await manager.load()
         precondition(loaded && manager.profiles.count == 1)
         manager.setPhase(.idle)
+        // Use a healthy simulated row for the isolated, deliberately missing bundle.
+        manager.applyHealthReport(HealthReport(issues: [], ok: true))
         func checkbox() -> NSButton {
             let row = manager.rows.arrangedSubviews[0] as! NSStackView
-            return row.arrangedSubviews.compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "sync.fixture" }!
+            return row.arrangedSubviews.compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "auto.fixture" }!
         }
-        precondition(checkbox().target === manager && checkbox().action == #selector(Manager.selectForSync(_:)))
+        precondition(checkbox().target === manager && checkbox().action == #selector(Manager.toggleUpdates(_:)))
         checkbox().performClick(nil)
         for _ in 0..<250 {
             if !manager.working { break }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        precondition(!manager.working && manager.profiles[0].syncEnabled)
+        precondition(!manager.working && manager.profiles[0].autoUpdate == false)
         let persisted = try JSONDecoder().decode(Summary.self, from: try await backend(["status"], directory: directory, environment: ["HOME": home.path]))
-        precondition(persisted.profiles[0].syncEnabled, "Checkbox did not persist through the installed runtime")
+        precondition(persisted.profiles[0].autoUpdate == false && !persisted.profiles[0].syncEnabled, "Checkbox did not persist through the installed runtime")
+        manager.applyHealthReport(HealthReport(issues: [], ok: true))
         // Simulate removal between render and click. The real runtime must reject
         // the stale identity, and refreshing the rows must preserve that error.
         _ = try await executePython(["-c", setup, directory.path, "empty"], environment: ["HOME": home.path])
@@ -488,7 +491,7 @@ import AppKit
         manager.status.stringValue = failedMessage
         let english = manager.changeLanguage(to: .english)!
         precondition(english.status.stringValue.contains(failedMessage), "Language switching must retain the latest failure")
-        precondition(english.add.title == "Add account" && english.refresh.title == "Refresh")
+        precondition(english.add.title == "Clone Claude" && english.refresh.title == "Refresh")
         precondition(english.importButton.title == "Import history…" && english.verifyButton.title == "Verify history")
         precondition(english.profiles[0].name == profile.name && english.profiles[0].syncEnabled)
         precondition(english.profiles[0].sessions == 5 && english.window.frame == frame)
@@ -510,7 +513,7 @@ import AppKit
         let submenu = english.makeLanguageMenu()
         let viIndex = submenu.items.firstIndex { ($0.representedObject as? String) == "vi" }!
         submenu.performActionForItem(at: viIndex)
-        precondition(Manager.active?.add.title == "Thêm tài khoản")
+        precondition(Manager.active?.add.title == "Nhân bản Claude")
         precondition(Manager.active?.status.stringValue.contains(failedMessage) == true)
         precondition(Manager.active?.previousLanguageMessage == failedMessage, "Do not nest or lose a notice after two switches")
         precondition(L10n.preference == .vietnamese && backendCalls == 0)

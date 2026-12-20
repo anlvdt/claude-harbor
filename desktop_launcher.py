@@ -48,7 +48,7 @@ def prepare_lease(lock):
     os.set_inheritable(lock.fileno(), True)
 
 
-def keep_lease_until_exit(lock):
+def keep_lease_until_exit(lock, profile=None):
     # A child retains the shared lock across the parent's exec and Electron startup.
     # Keeping LaunchServices' original PID preserves Dock/termination behavior.
     parent = os.getpid()
@@ -57,6 +57,12 @@ def keep_lease_until_exit(lock):
         try:
             while os.getppid() == parent:
                 time.sleep(0.1)
+            if profile:
+                # Drop the inherited lease before waking the per-profile job.
+                # The transfer lock is already close-on-exec. Never kill a download.
+                os.close(lock.fileno())
+                job = 'gui/%d/io.github.anlvdt.claudeharbor.update.%s' % (os.getuid(), profile)
+                os.execv('/bin/launchctl', ['launchctl', 'kickstart', job])
         finally:
             os._exit(0)
     os.set_inheritable(lock.fileno(), False)
@@ -67,10 +73,20 @@ def main():
     selected=next((p for p in store.load() if p['id']==profile),None)
     if selected is None or Path(bundle)!=Path(selected['bundle']):
         raise SystemExit('Unknown desktop profile or bundle')
+    # Log preflight refusals too: GUI launches have no terminal for stderr.
+    log_path = ROOT / 'profiles' / profile / 'startup.log'
+    fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    os.dup2(fd, 1)
+    os.dup2(fd, 2)
+    os.close(fd)
     # Wait while the one-click synchronizer is updating profile state.
     # A keeper holds this lease until the launched app exits, even during exec.
     sync_lock = (ROOT / 'sync.lock').open('a')
     prepare_lease(sync_lock)
+    # The lease keeper inherits this descriptor too. Only the destination
+    # must be closed during a one-way transfer.
+    transfer_lock = (ROOT/'profiles'/profile/'transfer.lock').open('a')
+    fcntl.flock(transfer_lock, fcntl.LOCK_SH)
     if sync_transaction.pending(ROOT):
         raise SystemExit('Incomplete sync: close profiles and run manager.py recover before launching.')
     repair=ROOT/'clone-repair.json'
@@ -80,14 +96,9 @@ def main():
     if issues: raise SystemExit(issues[0]['detail'])
     binary = Path(bundle) / 'Contents/MacOS/Claude.bin'
     env = environment(profile)
-    log_path = ROOT / 'profiles' / profile / 'startup.log'
-    fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    os.dup2(fd, 1)
-    os.dup2(fd, 2)
-    os.close(fd)
     # Preserve arguments delivered to the profile by LaunchServices.
     args = [str(binary), '--user-data-dir=' + str(ROOT / 'profiles' / profile / 'gui'), *sys.argv[3:]]
-    keep_lease_until_exit(sync_lock)
+    keep_lease_until_exit(sync_lock, profile)
     os.execve(str(binary), args, env)
 
 

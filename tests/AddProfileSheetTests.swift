@@ -12,6 +12,14 @@ import AppKit
 
         _ = NSApplication.shared
         let sheet = AddProfileSheetController()
+        sheet.existingNames = ["Claude Work"]
+        sheet.name.stringValue = "work"
+        sheet.validate()
+        precondition(!sheet.submitButton.isEnabled && sheet.preview.stringValue == "Claude work.app")
+        sheet.name.stringValue = "Claude WORK"
+        sheet.validate()
+        precondition(!sheet.submitButton.isEnabled)
+        sheet.existingNames = []
         var closes = 0
         sheet.onClose = { closes += 1 }
         var submissions = 0

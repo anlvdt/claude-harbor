@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.5.4 — 2026-12-20
+
+- Manage isolated Claude copies from account rows and open them with keyboard shortcuts.
+- Transfer a saved Code session between profiles. Advanced history transfer covers one project at a time and excludes unscoped sessions.
+- Check, download and verify updates per clone. Install on quit, retry when busy, or choose Quit and install.
+- Remove an app while retaining its profile for reinstallation, or confirm the exact name to permanently delete its local data.
+- Refresh the macOS icon and English and Vietnamese interface.
+
+### Earlier fixes included from the v0.4.1 candidate
+
+- Audit and skip empty managed conversations instead of copying them as successfully synchronized history; fresh verification rejects empty conversation chains.
+- Allow repeated explicit imports to add destinations while retaining earlier permissions, respecting deletions and preventing automatic sharing to other profiles. Roll back permission metadata together with history on failure.
+- Pin the organization for each sync transaction so record updates cannot change its own binding; still reject account, organization configuration or selection changes.
+- Verify session companions beside every identical duplicate transcript, including missing or corrupted files.
+- Stage and verify app installation before replacing the installed bundle; preserve the working app and backup on failed copies, retries and swaps.
+
 ## v0.4.0 — 2026-10-15
 
 - Add English and Vietnamese UI with a persistent System / English / Tiếng Việt menu in both the main menu and menu bar.
