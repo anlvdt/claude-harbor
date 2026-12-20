@@ -14,6 +14,8 @@ enum ProfileNameValidation {
 
 @MainActor final class AddProfileSheetController: NSObject, NSTextFieldDelegate {
     let name = NSTextField()
+    let preview = NSTextField(labelWithString: "")
+    var existingNames: [String] = []
     let kind = NSPopUpButton()
     let submitButton = NSButton(title: L("Tạo và mở", "Create and open"), target: nil, action: nil)
     let errorLabel = NSTextField(wrappingLabelWithString: "")
@@ -66,7 +68,14 @@ enum ProfileNameValidation {
     }
 
     func validate(showError: Bool = true) {
-        let message = ProfileNameValidation.message(for: name.stringValue)
+        let input = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let display = input.lowercased().hasPrefix("claude") ? input : "Claude " + input
+        preview.stringValue = input.isEmpty ? L("Ví dụ  ·  Claude Work.app", "Example  ·  Claude Work.app") : display + ".app"
+        preview.toolTip = preview.stringValue
+        var message = ProfileNameValidation.message(for: input.isEmpty ? "" : name.stringValue)
+        if message == nil && existingNames.contains(where: { $0.caseInsensitiveCompare(display) == .orderedSame }) {
+            message = L("Tên này đã được dùng. Hãy chọn tên khác.", "That app already exists. Choose another name.")
+        }
         submitButton.isEnabled = message == nil && !submitting && !closed
         if showError { showErrorMessage(message ?? "") }
     }
@@ -74,7 +83,7 @@ enum ProfileNameValidation {
     func create() async {
         guard !submitting, !closed else { return }
         validate()
-        guard ProfileNameValidation.message(for: name.stringValue) == nil else {
+        guard submitButton.isEnabled else {
             sheet?.makeFirstResponder(name)
             return
         }
@@ -153,12 +162,12 @@ enum ProfileNameValidation {
     func makeSheet() -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 390),
                               styleMask: [.titled], backing: .buffered, defer: false)
-        window.title = L("Thêm bản Claude", "Add a Claude App")
+        window.title = L("Nhân bản Claude", "Clone Claude")
         window.isReleasedWhenClosed = false
         let content = NSView()
         window.contentView = content
 
-        let title = NSTextField(labelWithString: L("Thêm bản Claude", "Add a Claude App"))
+        let title = NSTextField(labelWithString: L("Nhân bản Claude", "Clone Claude"))
         title.font = .systemFont(ofSize: 22, weight: .semibold)
         let introduction = NSTextField(wrappingLabelWithString: L("Tách riêng công việc và tài khoản với một app Claude mới.", "Keep work and accounts separate with a new Claude app."))
         introduction.textColor = .secondaryLabelColor
@@ -166,12 +175,15 @@ enum ProfileNameValidation {
         let kindLabel = NSTextField(labelWithString: L("Loại tài khoản", "Account type"))
         for label in [nameLabel, kindLabel] { label.font = .systemFont(ofSize: 13, weight: .semibold) }
 
-        let form = NSStackView(views: [title, introduction, nameLabel, name, kindLabel, kind, providerDescription, errorLabel])
+        preview.font = .systemFont(ofSize: 12, weight: .medium)
+        preview.textColor = .secondaryLabelColor
+        preview.lineBreakMode = .byTruncatingMiddle
+        let form = NSStackView(views: [title, introduction, nameLabel, name, preview, kindLabel, kind, providerDescription, errorLabel])
         form.orientation = .vertical
         form.alignment = .leading
         form.spacing = 8
         form.setCustomSpacing(18, after: introduction)
-        form.setCustomSpacing(16, after: name)
+        form.setCustomSpacing(12, after: preview)
         form.setCustomSpacing(12, after: providerDescription)
         let spacer = NSView()
         let buttons = NSStackView(views: [spacer, cancelButton, submitButton])
@@ -183,7 +195,7 @@ enum ProfileNameValidation {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
-        for field in [introduction, name, kind, providerDescription, errorLabel] {
+        for field in [introduction, name, preview, kind, providerDescription, errorLabel] {
             field.translatesAutoresizingMaskIntoConstraints = false
             field.widthAnchor.constraint(equalTo: form.widthAnchor).isActive = true
         }

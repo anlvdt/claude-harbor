@@ -34,10 +34,12 @@ def verify(sync):
                 for key,expected in state.get('auxiliary',{}).get(gid,{}).items():
                     chain,category,relative=key.split('/',2)
                     if int(chain)!=index: continue
-                    base=candidates[0].with_suffix('') if category=='session' else sync.code(profile)/category/sid
-                    target=base/relative
-                    if not target.exists() or digest(stable_read(target,sync.code(profile))[0])!=expected:
-                        auxiliary.append(str(target))
+                    bases=[p.with_suffix('') for p in candidates] if category=='session' else [sync.code(profile)/category/sid]
+                    for base in bases:
+                        target=base/relative
+                        if not target.exists() or digest(stable_read(target,sync.code(profile))[0])!=expected:
+                            auxiliary.append(str(target))
+            if not signature: raise ValueError('Empty conversation across transcript chain')
             members=groups.setdefault(gid,{})
             if profile in members: duplicates.append(str(path))
             members[profile]=signature

@@ -1,10 +1,25 @@
 # Claude Harbor
 
-**Multiple Claude accounts. One place to launch them and sync local Code sessions.**
+**One Claude app per account. Hand off a local Code session when you switch accounts.**
 
-Claude Harbor is a small native macOS app that creates independent copies of your installed Claude Desktop, keeps each account's login separate, and synchronizes local Claude Code history between explicitly selected ready profiles with one click.
+[Download 0.5.4 for Apple Silicon](https://github.com/anlvdt/claude-harbor/releases/tag/v0.5.4) · [Tiếng Việt](README.vi.md)
 
-[Latest release: v0.4.0](https://github.com/anlvdt/claude-harbor/releases/tag/v0.4.0) · [Tiếng Việt](README.vi.md) · [How sync works](docs/session-sync.md)
+Requires macOS 14 or later, Command Line Tools and Claude Desktop. The build is ad-hoc signed and has no Apple notarization.
+
+Choose the trash button on an account row. **Remove app only, keep profile** removes the app from `~/Applications`, its app backups and update schedule. Choose **Reinstall** to resume. **Permanently delete** requires the exact app name and irreversibly erases the local profile too. External project files, shared Magpie settings, cloud data and copies in other profiles remain intact.
+
+Choose **Transfer** on an account row to start from that account. Swapping accounts preserves the search but clears the selected session. Press ↑ or ↓ to select a result and review the direction before copying. The Accounts menu lists ⌘1–⌘9 shortcuts by row for available apps.
+
+- **Clone Claude** (⌘N) creates a separate app in `~/Applications` from `/Applications/Claude.app`. Sign in there and initialize a local Code session.
+- **Transfer session** (⌘T) copies one saved project session. Check the direction, path and timestamp. Save any work in the destination before confirming. Harbor opens the receiving app so you can select the session and resume. Live processes, permissions and logins stay separate.
+- **Accounts → Advanced · Project history** copies one project and its memory. Account-wide transfers are disabled. Sessions without a project and general folders such as Downloads are excluded. Only local Code on this Mac is supported.
+- **Auto-update** runs independently per installed clone. Harbor checks the release feed every 30 minutes while awake. When a download is ready, save your work and choose **Quit and install** or quit the clone with ⌘Q. Closing a window may leave the app running. Harbor requests installation on exit and retries every three minutes if busy. Harbor uses a matching official app or downloads a release from `downloads.claude.ai`, verifies the Anthropic signature, then rebuilds only the closed clone. Turn off the checkbox to remove that schedule. **Update** checks immediately.
+- Build the ad-hoc signed ZIP with `python3 build.py` on macOS with Command Line Tools. The older release instructions below apply to 0.4.0 only.
+
+<details>
+<summary>Archived 0.4.0 guide</summary>
+
+[v0.4.0](https://github.com/anlvdt/claude-harbor/releases/tag/v0.4.0) · [Tiếng Việt](README.vi.md) · [How sync works](docs/session-sync.md)
 
 ![Claude Harbor 0.4.0 in English, light appearance](docs/screenshots/claude-harbor-0.4.0-en-light.png)
 
@@ -123,3 +138,5 @@ The launcher preserves the internal bundle name `Claude` so Electron finds its h
 Implementation research referenced [ai-profiles](https://github.com/bartekczyz/ai-profiles), [Magpie](https://github.com/yetone/magpie) and [Claude Code Desktop documentation](https://code.claude.com/docs/en/desktop). Harbor is an independent community utility, not an Anthropic product.
 
 Harbor's source is [MIT licensed](LICENSE). Claude Desktop and third-party services remain subject to their own licenses and terms.
+
+</details>

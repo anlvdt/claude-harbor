@@ -5,6 +5,8 @@ from pathlib import Path
 import profile_store as store
 import desktop_sync as sync
 import profile_health
+import profile_updates
+import contextlib
 import sync_transaction
 from backend_protocol import BackendError, VERSION, FEATURES, envelope, encode
 from safe_io import atomic_write, private_dir, digest, fsync_dir
@@ -27,13 +29,20 @@ def configure():
     sync.running_profiles=lambda:running(profiles)
     sync.HISTORY_ROOTS=[]; sync.DESKTOP_ROOTS=[]; sync.EXTERNAL_TARGETS={}
     binding = {i: str(ready[i]) for i in sync.NAMES}
+    configuration = {i: (p['kind'], p.get('legacyAccount'), store.account_config(p))
+                     for i,p in selected.items() if i in binding}
     def validate_binding():
         current=store.load()
         chosen={p['id'] for p in current if p.get('syncEnabled',False) and p['id'] in ready}
         if chosen!=set(binding): raise ValueError('Sync selection changed; retry.')
         for p in current:
             if p['id'] in binding:
-                if str(store.account(p))!=binding[p['id']]: raise ValueError('Account/organization changed; retry.')
+                identity=(p['kind'], p.get('legacyAccount'), store.account_config(p))
+                if identity!=configuration[p['id']]: raise ValueError('Account/organization changed; retry.')
+                # Sync rewrites local records in every org of this account.
+                # Their mtimes must not reselect the transaction's destination.
+                if str(store.account(p, organization=ready[p['id']].name))!=binding[p['id']]:
+                    raise ValueError('Account/organization changed; retry.')
                 faults=[i for i in profile_health.inspect_profile(p) if i['blocking']]
                 if faults: raise ValueError(p['name']+': '+faults[0]['detail'])
     sync.BINDING_VALIDATOR=validate_binding
@@ -70,7 +79,7 @@ def status():
                 try:
                     record=json.loads(f.read_text()); archived+=bool(record.get('isArchived',record.get('archived',False)))
                 except (OSError, ValueError, AttributeError):pass
-        result.append({**{k:v for k,v in p.items() if k!='legacyAccount'},'syncEnabled':p.get('syncEnabled',False),'ready':ready,'running':p['id'] in running,'sessions':count,'archived':archived,
+        result.append({**{k:v for k,v in p.items() if k!='legacyAccount'},'syncEnabled':p.get('syncEnabled',False),'ready':ready,'running':p['id'] in running,'sessions':count,'updateInfo':profile_updates.status(p),'autoUpdate':p.get('autoUpdate',True),'archived':archived,
                        'health':profile_health.inspect_profile(p)})
     last=None
     try:
@@ -190,25 +199,36 @@ def repair(profile_id):
     return create(profile['name'],profile['kind'],repair_id=profile_id)
 
 
-def create(name,kind,repair_id=None):
+def create(name,kind,repair_id=None,release=None):
     name=name.strip()
     if not name or len(name)>60 or any(c in name for c in '/\\:\0\n'):raise BackendError('invalid_profile_name')
     if kind not in ('claude','magpie'):raise BackendError('invalid_request')
-    source=SOURCE
+    source=release[0] if release else SOURCE
     if not source.exists():raise BackendError('source_unavailable')
     private_dir(ROOT)
-    with (ROOT/'registry.lock').open('a') as registry_lock, (ROOT/'sync.lock').open('a') as lock:
-        fcntl.flock(registry_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        profiles=store.load()
-        if running(profiles): raise BackendError('profiles_running')
-        recover_clone_repair()
+    with contextlib.ExitStack() as stack:
+        def lease(path, mode):
+            handle=stack.enter_context(path.open('a'))
+            fcntl.flock(handle,mode|fcntl.LOCK_NB)
+        lease(ROOT/'registry.lock',fcntl.LOCK_EX)
+        lease(ROOT/'sync.lock',fcntl.LOCK_SH)
+        if recovery_issues(): raise BackendError('recovery_required')
         profiles=store.load(); apps=Path.home()/'Applications'; apps.mkdir(exist_ok=True)
         display=name if name.lower().startswith('claude') else 'Claude '+name
         target=apps/(display+'.app')
         previous=next((p for p in profiles if p['id']==repair_id),None) if repair_id else None
         if repair_id and previous is None: raise ValueError('Unknown profile')
         if previous:
+            if (release and Path(previous['bundle']).parent != apps) or Path(previous['bundle']).is_symlink():
+                raise BackendError('invalid_request')
+            if previous.get('removalPending') or (previous.get('uninstalled') and Path(previous['bundle']).exists()):
+                raise BackendError('unsafe_clone')
+            lease(ROOT/'profiles'/repair_id/'transfer.lock',fcntl.LOCK_EX)
+            if running([previous]): raise BackendError('profiles_running')
+            if release:
+                if release[2] and not previous.get('autoUpdate',True): raise BackendError('store_busy')
+                if profile_updates.version(release[1]) <= profile_updates.version(profile_updates.app_version(Path(previous['bundle']))):
+                    raise BackendError('store_busy')
             pid=previous['id']; bid=previous['bundleID']; target=Path(previous['bundle']); display=previous['name']; kind=previous['kind']
         else:
             if target.exists() or any(p['name']==display for p in profiles): raise BackendError('duplicate_profile')
@@ -216,6 +236,7 @@ def create(name,kind,repair_id=None):
         base=ROOT/'profiles'/pid; stage=Path(tempfile.mkdtemp(prefix='clone-',dir=ROOT)); clone=stage/'Claude.app'
         try:
             subprocess.run(['/bin/cp','-cR',str(source),str(clone)],check=True,capture_output=True)
+            if release: profile_updates.verify(clone,release[1])
             info=clone/'Contents/Info.plist'; data=plistlib.loads(info.read_bytes())
             executable=data.get('CFBundleExecutable','Claude')
             binary=clone/'Contents/MacOS'/executable; binary.rename(binary.with_name('Claude.bin'))
@@ -247,6 +268,7 @@ def create(name,kind,repair_id=None):
             p={**(previous or {}), **dict(id=pid,name=display,kind=kind,bundle=str(target),bundleID=bid,
                    model=previous['model'] if previous else ('mythos-magpie-1026517788' if kind=='magpie' else 'sonnet'),
                    sourceVersion=data.get('CFBundleShortVersionString',''),shimDigest=digest((clone/'Contents/MacOS/Claude').read_bytes()))}
+            p.pop('uninstalled',None)
             if previous:
                 backup=target.with_name(target.name+'.harbor-backup-'+uuid.uuid4().hex)
                 journal={'state':'active','target':str(target),'backup':str(backup),'previous':previous}
@@ -275,18 +297,49 @@ def dispatch(arguments):
     command=arguments[0] if arguments else 'status'
     args=arguments[1:]
     arities={'status':0,'capabilities':0,'doctor':0,'verify':0,'check':0,'sync':0,
-             'recover':0,'repair':1,'select':2,'create':2}
+             'remove-preview':1,'remove-profile':4,'update-schedules':0,'install-pending':2,'update':1,'auto-update':1,'auto-setting':2,'transfer-list':2,'transfer':3,'recover':0,'repair':1,'select':2,'create':2}
     if command!='import' and (command not in arities or len(args)!=arities[command]):
         raise BackendError('invalid_request')
     if command=='capabilities': return {'protocolVersion':VERSION,'features':list(FEATURES)}
     if command=='status': return status()
-    if command=='import': return import_history(args)
+    if command in ('remove-preview','remove-profile'):
+        import profile_removal
+        if command=='remove-preview': return profile_removal.prepare(*args)
+        return profile_removal.remove(*args,sys.modules[__name__])
+    if command in ('transfer-list', 'transfer'):
+        import session_transfer
+        if command=='transfer-list': return {'choices': session_transfer.catalog(*args)}
+        if recovery_issues(): raise BackendError('recovery_required')
+        return session_transfer.transfer(*args, running)
+    # Broad sync/import must never fan out unscoped local sessions.
+    if command in ('sync','import'): raise BackendError('invalid_request')
     if command=='doctor': return doctor()
-    if command=='repair': return repair(args[0])
+    if command=='repair':
+        item=repair(args[0])
+        try: profile_updates.schedule(item)
+        except Exception: item['scheduleError']=True
+        return item
     if command=='select':
         if args[1] not in ('true','false'): raise BackendError('invalid_request')
         return select_profile(args[0],args[1]=='true')
-    if command=='create': return create(*args)
+    if command=='create':
+        item=create(*args)
+        try: profile_updates.schedule(item)
+        except Exception: item['scheduleError']=True
+        return item
+    if command=='update-schedules':
+        failed=[]
+        for item in store.load():
+            try: profile_updates.schedule(item)
+            except Exception: failed.append(item['id'])
+        return {'failed':failed}
+    if command=='auto-setting':
+        if args[1] not in ('true','false'): raise BackendError('invalid_request')
+        return profile_updates.set_enabled(args[0],args[1]=='true')
+    if command=='install-pending':
+        return profile_updates.update(args[0],sys.modules[__name__],False,expected=args[1])
+    if command in ('update','auto-update'):
+        return profile_updates.update(args[0],sys.modules[__name__],command=='auto-update')
     if command=='recover':
         profiles,pending=configure()
         private_dir(ROOT)
@@ -316,7 +369,7 @@ def dispatch(arguments):
     if command=='check':
         if recovery_issues(): raise BackendError('recovery_required')
         return {**sync.preflight(),'pending':pending,'eligible':list(sync.NAMES)}
-    return {**sync.sync_all(),'pending':pending}
+    raise BackendError('invalid_request')
 
 
 def main(arguments=None):

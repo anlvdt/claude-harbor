@@ -58,6 +58,9 @@ enum L10n {
 
     // Stable codes from backend_protocol.py; never display raw backend text in English.
     private static let englishBackendErrors: [String: (String, String)] = [
+        "unsafe_clone": ("Could not verify this Claude copy.", "Check its path and application identifier before retrying."),
+        "stale_removal": ("The Claude copy changed.", "Refresh the list and confirm again."),
+        "removal_incomplete": ("Some data may have been deleted.", "Refresh the list and repeat removal to finish."),
         "protocol_incompatible": (
             "The interface and runtime are incompatible.",
             "Reopen Harbor from the same installation to update the runtime."

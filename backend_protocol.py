@@ -4,6 +4,9 @@ import json
 VERSION = 1
 FEATURES = ('structured_errors', 'profile_health', 'recovery_status')
 MESSAGES = {
+    'unsafe_clone': ('Không xác minh được bản Claude này.', 'Kiểm tra đường dẫn và định danh app trước khi thử lại.'),
+    'stale_removal': ('Bản Claude đã thay đổi.', 'Làm mới danh sách rồi xác nhận lại.'),
+    'removal_incomplete': ('Có thể một phần dữ liệu đã bị xóa.', 'Làm mới và chọn lại thao tác xóa để hoàn tất.'),
     'protocol_incompatible': ('Giao diện và runtime không tương thích.', 'Mở lại Harbor từ cùng một bản cài đặt để cập nhật runtime.'),
     'invalid_request': ('Lệnh hoặc tham số không hợp lệ.', 'Làm mới Harbor rồi thử lại thao tác.'),
     'invalid_profile_name': ('Tên profile không hợp lệ.', 'Dùng tên từ 1 đến 60 ký tự, không chứa /, \\, :, ký tự NUL hoặc xuống dòng.'),

@@ -11,8 +11,8 @@ from pathlib import Path
 from verify_release import runtime_files, verify_release, write_checksum
 
 SOURCE = Path(__file__).resolve().parent
-VERSION = '0.4.0'
-BUILD_VERSION = '4'
+VERSION = '0.5.4'
+BUILD_VERSION = '10'
 
 
 def package_zip(app, asset):

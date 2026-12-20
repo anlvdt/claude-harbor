@@ -132,6 +132,8 @@ def snapshot(profile, path, record):
                       'role': msg.get('role'), 'content': msg.get('content'),
                       'stop_reason': msg.get('stop_reason')}
             signature.append(hashlib.sha256(json.dumps(stable, sort_keys=True, ensure_ascii=False).encode()).hexdigest())
+    if not signature:
+        raise ValueError('Transcript has no conversation messages: ' + str(path))
     # An idle child process is normal. Use the saved completed-turn marker instead.
     frames = [r for r in rows if r.get('type') in ('user', 'assistant') and not r.get('isSidechain')]
     busy = False
@@ -316,6 +318,59 @@ def merge_auxiliary(canonical, members, baseline):
             result['auxiliary'][sid][key] = versions[chosen]; next_state[identity] = chosen
     return result, next_state
 
+def import_permission_records(state, gid):
+    """Read earlier destinations outside the temporary import scope too."""
+    for name, group in state['members'].items():
+        if group != gid: continue
+        path = Path(name)
+        profile = next((p for p in (PREFLIGHT_NAMES or NAMES)
+                        if path.is_relative_to(gui(p))), None)
+        if profile is None:
+            raise ValueError('Cannot update import permissions for unknown profile: ' + name)
+        tombstone = path.parent / ('deleted_' + path.stem.removeprefix('local_'))
+        if tombstone.exists() or not path.exists(): continue
+        raw, _ = stable_read(path, gui(profile))
+        record = parse_json(raw, path)
+        metadata = record.get('threeAppSync', {})
+        allowed = metadata.get('allowedTargets')
+        if allowed is not None and (not isinstance(allowed, list) or
+                any(not isinstance(p, str) for p in allowed)):
+            raise ValueError('Invalid allowed target list: ' + name)
+        if metadata.get('group') == gid:
+            yield path, raw, record
+
+
+def authorize_import(state, gid, previous, explicit, tx):
+    existing = gid in state['members'].values()
+    restricted = previous is not None or not existing
+    if previous is not None:
+        authorized = set(previous)
+    else:
+        authorized = set(PREFLIGHT_NAMES or NAMES) if existing else set()
+    for path, raw, record in import_permission_records(state, gid):
+        tx.guards.setdefault(str(path.absolute()), digest(raw))
+        allowed = record['threeAppSync'].get('allowedTargets')
+        if allowed is not None:
+            authorized &= set(allowed)
+            restricted = True
+    return authorized | explicit, restricted
+
+
+def update_import_permissions(state, gid, authorized, tx, blocked):
+    """Keep earlier destinations' consent metadata consistent with explicit additions."""
+    for path, raw, record in import_permission_records(state, gid):
+        name = str(path.absolute())
+        if digest(raw) != tx.expected.get(name, tx.guards.get(name, digest(raw))):
+            raise ValueError('Import permission record changed: ' + str(path))
+        metadata = record['threeAppSync']
+        if set(metadata.get('allowedTargets', ())) == authorized: continue
+        if any(path.is_relative_to(gui(p)) for p in blocked):
+            raise ValueError('Cannot update import permissions for blocked profile: ' + str(path))
+        tx.guards.setdefault(str(path.absolute()), digest(raw))
+        record['threeAppSync'] = {**metadata, 'allowedTargets': sorted(authorized)}
+        tx.write(path, json_bytes(record))
+
+
 def sync_all():
     ROOT.mkdir(parents=True, exist_ok=True)
     with (ROOT / 'sync.lock').open('w') as lock:
@@ -334,6 +389,7 @@ def sync_all():
         check = preflight()
         if check['busy'] or check['errors']:
             raise ValueError('Chưa đồng bộ: ' + '; '.join(check['busy'] + check['errors']))
+        permission_blocked = set(BLOCKED)
         BINDING_VALIDATOR()
         manifest_path = ROOT / 'sync-state.json'
         state = read(manifest_path) if manifest_path.exists() else {'version': 1, 'members': {}}
@@ -342,6 +398,7 @@ def sync_all():
         context = types.SimpleNamespace(ROOT=ROOT,NAMES=NAMES,PROFILE_MODELS=globals().get("PROFILE_MODELS",{}),code=code,account_dir=account_dir,json_bytes=json_bytes,HISTORY_ROOTS=HISTORY_ROOTS,DESKTOP_ROOTS=DESKTOP_ROOTS,EXTERNAL_TARGETS=EXTERNAL_TARGETS,BLOCKED=BLOCKED,DELETED_IDS=DELETED_IDS)
         inventory.initialize(context)
         managed = records()
+        permission_blocked.update(BLOCKED)
         inventory.WARNINGS.extend(RECORD_WARNINGS)
         # A tombstone can outlive its JSON record; lineage still remembers its group.
         for profile in NAMES:
@@ -370,7 +427,7 @@ def sync_all():
                     restrictions[gid] = sorted(set(restrictions.get(gid, allowed)) & set(allowed))
         tx = Transaction(); next_members = {path:gid for path,gid in state['members'].items() if not any(Path(path).is_relative_to(gui(p)) for p in NAMES if p not in BLOCKED)}; branches = 0; count = 0
         try:
-            captured = []
+            captured = []; expanded_permissions = {}
             for gid, descriptors in groups.items():
                 members = []; failed_profiles = set()
                 for descriptor in descriptors:
@@ -398,10 +455,16 @@ def sync_all():
                         branches += 1
                     selected={}
                     authorized = set(restrictions.get(gid, NAMES))
-                    for member in members:
-                        if member['profile'] in inventory.EXTERNAL:
-                            authorized &= inventory.EXTERNAL_TARGETS[member['profile']]
-                    if any(m['profile'] in inventory.EXTERNAL for m in members) or gid in restrictions:
+                    restricted = gid in restrictions
+                    explicit = set().union(*(inventory.EXTERNAL_TARGETS[m['profile']]
+                                             for m in members if m['profile'] in inventory.EXTERNAL))
+                    if explicit:
+                        # An explicit import adds destinations to this conversation's
+                        # existing consent; its temporary scope must not revoke others.
+                        authorized, restricted = authorize_import(state, gid, restrictions.get(gid), explicit, tx)
+                        if restricted: expanded_permissions[gid] = authorized
+
+                    if restricted:
                         restrictions[branch_id] = sorted(authorized)
                     targets = authorized & (set(NAMES) - BLOCKED - failed_profiles)
                     for profile in sorted(targets):
@@ -416,6 +479,8 @@ def sync_all():
                         path=copy_session(canonical,profile,existing,branch_id,tx)
                         next_members[path]=branch_id
                     count += 1
+            for gid, authorized in expanded_permissions.items():
+                update_import_permissions(state, gid, authorized, tx, permission_blocked | BLOCKED)
             for source in captured: validate_snapshot(source, tx)
             BINDING_VALIDATOR()
             inventory.persist(context, tx)

@@ -33,9 +33,17 @@ def save(profiles):
 
 def gui(p): return ROOT/'profiles'/p['id']/('gui-3p' if p['kind']=='magpie' else 'gui')
 
-def account(p):
-    g=gui(p); config=g/'config.json'
-    data=parse_json(config.read_bytes(), config) if config.exists() else {}
+def account_config(p):
+    config=gui(p)/'config.json'
+    return parse_json(config.read_bytes(), config) if config.exists() else {}
+
+def account(p, *, organization=None):
+    """Resolve identity, optionally retaining an org selected for a transaction.
+
+    Record mtimes choose the initial org only. Account, legacy OAuth and 3P
+    origin configuration are still resolved on every call.
+    """
+    g=gui(p); data=account_config(p)
     current=data.get('lastKnownAccountUuid')
     legacy=p.get('legacyAccount')
     if legacy:
@@ -56,4 +64,8 @@ def account(p):
         if len(origins)!=1: raise ValueError('Mở tab Code một lần để bật đồng bộ.')
         return origins[0].parent/origins[0].name.removesuffix('.profile-origin.json')
     if not orgs: raise ValueError('Mở tab Code và tạo một phiên local để bật đồng bộ.')
+    if organization is not None:
+        bound=base/organization
+        if bound not in orgs: raise ValueError('Account/organization changed; retry.')
+        return bound
     return max(orgs,key=lambda d:max((f.stat().st_mtime for f in d.glob('local_*.json')),default=d.stat().st_mtime))
