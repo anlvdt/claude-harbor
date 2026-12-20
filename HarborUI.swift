@@ -102,6 +102,7 @@ struct SyncAvailability {
         base.border = .clear
         base.fill = .clear
         pin(strip, in: base, inset: 3)
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *), !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,
            !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
             let glass = NSGlassEffectView()
@@ -112,6 +113,7 @@ struct SyncAvailability {
             glass.heightAnchor.constraint(equalToConstant: 38).isActive = true
             return glass
         }
+        #endif
         base.fill = .controlBackgroundColor
         base.border = .separatorColor
         return base
